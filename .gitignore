@@ -1,0 +1,11 @@
+node_modules/
+.pw-profile/
+screenshots/
+output/
+deliverables/
+reports/
+test-results/
+playwright-report/
+.DS_Store
+*.log
+.env

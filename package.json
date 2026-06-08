@@ -1,0 +1,34 @@
+{
+  "name": "playwright-cucumber-bdd",
+  "version": "1.0.0",
+  "description": "BDD test automation framework using Playwright and Cucumber with JavaScript",
+  "type": "commonjs",
+  "scripts": {
+    "test": "cucumber-js",
+    "test:headed": "cross-env HEADLESS=false cucumber-js",
+    "test:smoke": "cucumber-js --tags @smoke",
+    "test:parallel": "cucumber-js --parallel 3",
+    "capture": "node scripts/capture.js",
+    "report:doc": "node scripts/build-report.js",
+    "report": "node scripts/generate-report.js",
+    "test:report": "npm test || npm run report",
+    "pretest": "node -e \"require('fs').mkdirSync('reports', {recursive: true})\""
+  },
+  "keywords": [
+    "playwright",
+    "cucumber",
+    "bdd",
+    "automation",
+    "javascript"
+  ],
+  "author": "",
+  "license": "ISC",
+  "devDependencies": {
+    "@cucumber/cucumber": "^11.2.0",
+    "@playwright/test": "^1.52.0",
+    "cross-env": "^7.0.3",
+    "docx": "^9.7.1",
+    "exceljs": "^4.4.0",
+    "multiple-cucumber-html-reporter": "^3.9.0"
+  }
+}
