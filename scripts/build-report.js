@@ -108,9 +108,14 @@ function main() {
   const doc = new Document({ sections: [{ children }] });
 
   const docName = `TruTime_${prefix}.docx`;
+  const outputDocPath = path.join(OUTPUT_DIR, docName); // keep a copy alongside the Excel
   const docPath = path.join(destDir, docName);
 
   Packer.toBuffer(doc).then((buffer) => {
+    // Write the screenshots doc into output/ (next to the workbook)...
+    fs.writeFileSync(outputDocPath, buffer);
+    console.log(`Word document written: ${outputDocPath}`);
+    // ...and also save it to the Desktop deliverables.
     fs.writeFileSync(docPath, buffer);
     console.log(`Word document written: ${docPath}`);
 
@@ -122,6 +127,9 @@ function main() {
       console.log(`(!) Excel ${xlsxName} not found in output/ — skipped.`);
     }
 
+    console.log(`\nIn output/: ${OUTPUT_DIR}`);
+    console.log(`  • ${docName}`);
+    if (hasXlsx) console.log(`  • ${xlsxName}`);
     console.log(`\nSaved to Desktop: ${destDir}`);
     console.log(`  • ${docName}`);
     if (hasXlsx) console.log(`  • ${xlsxName}`);

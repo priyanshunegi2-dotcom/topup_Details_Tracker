@@ -292,7 +292,134 @@ function isLastWeekOfMonth(date = new Date()) {
   return day > daysInMonth - 7;
 }
 
+/** Parse a "June 2026" header label into { year, monthIdx }, or null. */
+function parseMonthLabel(label) {
+  const m = (label || '').match(MONTH_RE);
+  if (!m) return null;
+  const [name, yr] = m[0].split(/\s+/);
+  const monthIdx = MONTHS.indexOf(name);
+  if (monthIdx < 0) return null;
+  return { year: parseInt(yr, 10), monthIdx };
+}
+
+/**
+ * Parse a user-requested target month from the TARGET_MONTH input. Accepts
+ * "YYYY-MM" (e.g. "2026-05"), "Month YYYY" (e.g. "May 2026"), or a bare month
+ * name (resolved to its most recent current/past occurrence).
+ *
+ * Returns { year, monthIdx, label }, or null if no value was supplied.
+ * THROWS if the value is unparseable, or if the requested month is in the
+ * future relative to `now` — the user may only ask for the current month or
+ * an earlier one.
+ */
+function parseTargetMonth(raw, now = new Date()) {
+  if (raw === undefined || raw === null || !String(raw).trim()) return null;
+  const s = String(raw).trim();
+  let year;
+  let monthIdx;
+
+  let m = s.match(/^(\d{4})-(\d{1,2})$/); // YYYY-MM
+  if (m) {
+    year = parseInt(m[1], 10);
+    monthIdx = parseInt(m[2], 10) - 1;
+  } else {
+    m = s.match(/^([A-Za-z]+)(?:[\s,]+(\d{4}))?$/); // "Month YYYY" or "Month"
+    if (!m) {
+      throw new Error(`Could not understand TARGET_MONTH="${s}". Use e.g. "May 2026" or "2026-05".`);
+    }
+    const name = m[1].toLowerCase();
+    monthIdx = MONTHS.findIndex((mn) => mn.toLowerCase() === name);
+    if (monthIdx < 0) {
+      const abbr = name.slice(0, 3);
+      monthIdx = MONTH_NAMES_ABBR.findIndex((mn) => mn.toLowerCase() === abbr);
+    }
+    if (monthIdx < 0) throw new Error(`Unknown month name in TARGET_MONTH="${s}".`);
+    if (m[2]) {
+      year = parseInt(m[2], 10);
+    } else {
+      // Bare month name → most recent occurrence that is not in the future.
+      year = now.getFullYear();
+      if (monthIdx > now.getMonth()) year -= 1;
+    }
+  }
+
+  if (monthIdx < 0 || monthIdx > 11) throw new Error(`TARGET_MONTH month out of range: "${s}".`);
+
+  const targetKey = year * 12 + monthIdx;
+  const nowKey = now.getFullYear() * 12 + now.getMonth();
+  if (targetKey > nowKey) {
+    throw new Error(
+      `TARGET_MONTH="${MONTHS[monthIdx]} ${year}" is in the future. ` +
+        `You can only capture the current month (${MONTHS[now.getMonth()]} ${now.getFullYear()}) or an earlier one.`
+    );
+  }
+  return { year, monthIdx, label: `${MONTHS[monthIdx]} ${year}` };
+}
+
+/**
+ * Navigate the TruTime month view from whatever is currently displayed to the
+ * requested `target` month by clicking the back/forward arrow the right number
+ * of times. Throws if the month stops changing before we reach the target
+ * (typically means the target is outside TruTime's backdating window).
+ */
+async function navigateToMonth(frame, page, target) {
+  const current = parseMonthLabel(await readDisplayedMonth(frame));
+  const tgtKey = target.year * 12 + target.monthIdx;
+  // delta > 0 → target is in the past → click the left (previous) arrow.
+  const delta = current ? current.year * 12 + current.monthIdx - tgtKey : 1;
+
+  if (delta === 0) {
+    console.log(`  Already on ${target.label}.`);
+    return;
+  }
+  const goingBack = delta > 0;
+  const arrowSelector = goingBack ? 'button.left-arrow-button' : 'button.right-arrow-button';
+  const steps = Math.abs(delta);
+  console.log(`  Navigating ${goingBack ? 'back' : 'forward'} ${steps} month(s) to ${target.label}...`);
+
+  for (let s = 0; s < steps; s++) {
+    const before = await readDisplayedMonth(frame);
+    const arrow = frame.locator(arrowSelector).first();
+    await arrow.waitFor({ state: 'visible', timeout: 15000 });
+    await arrow.click();
+    await page.waitForLoadState('networkidle', { timeout: 60000 }).catch(() => {});
+    await page.waitForTimeout(1200);
+    const after = await readDisplayedMonth(frame);
+    console.log(`    ${before || '?'} → ${after || '?'}`);
+    if (before && after && before === after) {
+      throw new Error(
+        `Month stopped changing at "${after}" while navigating toward ${target.label}. ` +
+          `${target.label} is likely outside TruTime's backdating window.`
+      );
+    }
+  }
+
+  const reached = parseMonthLabel(await readDisplayedMonth(frame));
+  if (reached && reached.year * 12 + reached.monthIdx !== tgtKey) {
+    console.log(`  ⚠  Expected ${target.label} but landed on ${MONTHS[reached.monthIdx]} ${reached.year}.`);
+  }
+  await closePopups(page);
+  const shot = path.join(SHOTS_DIR, `target-${target.label.replace(/\s+/g, '_')}.png`);
+  await page.screenshot({ path: shot, fullPage: true });
+  console.log(`  Screenshot saved: ${shot}`);
+}
+
 async function run() {
+  // Resolve & validate the requested month BEFORE launching the browser, so a
+  // future / malformed month fails fast without opening Chromium or logging in.
+  let target;
+  try {
+    target = parseTargetMonth(process.env.TARGET_MONTH);
+  } catch (err) {
+    console.error(`\n  ✗ ${err.message}\n`);
+    process.exit(1);
+  }
+  if (target) {
+    console.log(`Target month requested: ${target.label}`);
+  } else {
+    console.log('No TARGET_MONTH set → using the default (previous month) behaviour.');
+  }
+
   console.log('Launching browser (headed, persistent profile)...');
   const context = await chromium.launchPersistentContext(PROFILE_DIR, {
     headless: false,
@@ -405,7 +532,10 @@ async function run() {
   const currentMonth = await readDisplayedMonth(truFrame);
   console.log(`Currently displayed month: ${currentMonth || 'unknown'}`);
 
-  if (isLastWeekOfMonth()) {
+  if (target) {
+    // User asked for a specific month → navigate straight to it.
+    await navigateToMonth(truFrame, truPage, target);
+  } else if (isLastWeekOfMonth()) {
     console.log('Today is in the last week of the month → staying on the current month.');
   } else {
     console.log('Not the last week → clicking the left (previous month) arrow...');
@@ -544,7 +674,12 @@ async function run() {
   await context.close();
 }
 
-run().catch((err) => {
-  console.error('Capture failed:', err);
-  process.exit(1);
-});
+if (require.main === module) {
+  run().catch((err) => {
+    console.error('Capture failed:', err);
+    process.exit(1);
+  });
+}
+
+// Exported for unit testing the pure helpers (no browser needed).
+module.exports = { parseTargetMonth, parseMonthLabel };

@@ -26,9 +26,25 @@ The project lives directly on the user's Desktop. Key files:
 ## Commands
 - Run the capture: `npm run capture` (headed Chromium, slow-mo via `SLOW_MO`,
   e.g. PowerShell `$env:SLOW_MO=0; npm run capture` for full speed).
+- **Capture a specific month**: set `TARGET_MONTH`, e.g.
+  `$env:TARGET_MONTH="May 2026"; npm run capture`. Accepts `"Month YYYY"`,
+  `"YYYY-MM"`, or a bare month name (resolved to its most recent past
+  occurrence). When `TARGET_MONTH` is unset, the default previous-month
+  behaviour applies.
 - Build/save deliverables to Desktop: `npm run report:doc`.
 - This is Windows/PowerShell. `cross-env` is NOT on PATH — set env vars with
   `$env:NAME=value; npm ...`.
+
+## Which month to capture
+- **Always ask the user which month** they want (unless they already named one).
+- **A future month is not allowed.** The user may only request the current month
+  or an earlier one. `scripts/capture.js` enforces this: an out-of-range / future
+  `TARGET_MONTH` makes the script exit(1) **before launching the browser**, with a
+  clear message. Don't try to work around it — if the user asks for a future
+  month, tell them it isn't available yet.
+- Going too far back can still hit TruTime's backdating window; if month
+  navigation stops changing, the script throws explaining the target is likely
+  outside that window.
 
 ## What the automation does (the intended behaviour)
 1. Opens `https://onecognizant.cognizant.com/Welcome` with a **persistent**
@@ -36,9 +52,12 @@ The project lives directly on the user's Desktop. Key files:
    manual Microsoft sign-in and auto-accepts the "Stay signed in?" prompt.
 2. Closes any popups (`closePopups`), screenshots the Welcome page.
 3. Searches "trutime" in the landing search box and opens TruTime.
-4. **Targets the previous month** by clicking the left arrow — UNLESS today is in
-   the last week of the current month (`isLastWeekOfMonth`), in which case it
-   stays on the current month. (At month-start you fill in last month's topup.)
+4. **Month selection:** if `TARGET_MONTH` is set, navigates straight to that
+   month (clicking the back/forward arrow the right number of times via
+   `navigateToMonth`). Otherwise **targets the previous month** by clicking the
+   left arrow — UNLESS today is in the last week of the current month
+   (`isLastWeekOfMonth`), in which case it stays on the current month. (At
+   month-start you fill in last month's topup.) Future months are rejected.
 5. Clicks each in-month **Monday** to load that week, screenshots the week, and
    extracts each weekday's data. **Weekends are skipped.**
 6. Writes `output/TruTime_<Month>_<Year>.xlsx` with columns:
@@ -74,10 +93,10 @@ All TruTime element work must go through that frame (`findTruTimeFrame`).
 
 ## How to operate
 - To run a normal capture: `npm run capture`, then `npm run report:doc`.
-- To **test/force a specific month** (e.g. current month when the date rule
-  would go to the previous one): temporarily change the `if (isLastWeekOfMonth())`
-  condition in `scripts/capture.js` to force staying on the current month, run,
-  then **revert** the change. Never leave test tweaks in the file.
+- To capture a **specific month**, set `TARGET_MONTH` (see "Which month to
+  capture" above) — `$env:TARGET_MONTH="May 2026"; npm run capture`. This is the
+  supported way; do NOT hand-edit the date logic in `scripts/capture.js` to force
+  a month any more.
 - After any run, read the console table and, when useful, open the saved
   screenshots (Read the PNGs) to confirm the extracted values match what's shown.
 - Report results faithfully: blank Scan In/Out is correct for full-WFH topup
