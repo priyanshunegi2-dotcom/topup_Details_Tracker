@@ -111,7 +111,7 @@ function main() {
   const outputDocPath = path.join(OUTPUT_DIR, docName); // keep a copy alongside the Excel
   const docPath = path.join(destDir, docName);
 
-  Packer.toBuffer(doc).then((buffer) => {
+  return Packer.toBuffer(doc).then((buffer) => {
     // Write the screenshots doc into output/ (next to the workbook)...
     fs.writeFileSync(outputDocPath, buffer);
     console.log(`Word document written: ${outputDocPath}`);
@@ -136,4 +136,10 @@ function main() {
   });
 }
 
-main();
+// Run directly (`npm run report:doc`); also exported so `capture.js` can build
+// the Word doc at the end of a capture run.
+if (require.main === module) {
+  main();
+}
+
+module.exports = { main };

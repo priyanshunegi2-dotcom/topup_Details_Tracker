@@ -24,8 +24,12 @@ The project lives directly on the user's Desktop. Key files:
   Desktop `TruTime_<Month>_<Year>.docx` + `.xlsx`.
 
 ## Commands
-- Run the capture: `npm run capture` (headed Chromium, slow-mo via `SLOW_MO`,
-  e.g. PowerShell `$env:SLOW_MO=0; npm run capture` for full speed).
+- Run the capture: `npm run capture` (headed Chromium, full speed by default;
+  set `SLOW_MO` ms to watch it, e.g. PowerShell `$env:SLOW_MO=500; npm run capture`).
+  Capture now also builds the Word report and copies BOTH the Excel and the
+  `.docx` to the Desktop at the end (it calls `build-report.js`), so a single
+  `npm run capture` delivers all files. `npm run report:doc` is still available
+  to rebuild the report standalone.
 - **Capture a specific month**: set `TARGET_MONTH`, e.g.
   `$env:TARGET_MONTH="May 2026"; npm run capture`. Accepts `"Month YYYY"`,
   `"YYYY-MM"`, or a bare month name (resolved to its most recent past
@@ -54,10 +58,8 @@ The project lives directly on the user's Desktop. Key files:
 3. Searches "trutime" in the landing search box and opens TruTime.
 4. **Month selection:** if `TARGET_MONTH` is set, navigates straight to that
    month (clicking the back/forward arrow the right number of times via
-   `navigateToMonth`). Otherwise **targets the previous month** by clicking the
-   left arrow — UNLESS today is in the last week of the current month
-   (`isLastWeekOfMonth`), in which case it stays on the current month. (At
-   month-start you fill in last month's topup.) Future months are rejected.
+   `navigateToMonth`). Otherwise it **always targets the previous month** by
+   clicking the left arrow once. Future months are rejected.
 5. Clicks each in-month **Monday** to load that week, screenshots the week, and
    extracts each weekday's data. **Weekends are skipped.**
 6. Writes `output/TruTime_<Month>_<Year>.xlsx` with columns:

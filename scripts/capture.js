@@ -17,6 +17,18 @@ const OUTPUT_DIR = path.resolve(__dirname, '..', 'output');
 fs.mkdirSync(SHOTS_DIR, { recursive: true });
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
 
+// --- Speed tuning ---------------------------------------------------------
+// The TruTime portal (an iframe SPA) often never reaches a true "network idle",
+// so a long networkidle timeout just burns wall-clock before we give up and
+// continue anyway. Keep it short: we already `.catch()` and press on. Bump any
+// of these via env vars if a run comes back with missing data.
+const IDLE_TIMEOUT = parseInt(process.env.IDLE_TIMEOUT || '6000', 10); // ms
+// Pause after an action that re-renders the view (month nav / week click) to let
+// the new day-cards render before we read them.
+const SETTLE_MS = parseInt(process.env.SETTLE_MS || '800', 10); // ms
+// How long to leave the browser open at the end so you can eyeball the result.
+const KEEP_OPEN_MS = parseInt(process.env.KEEP_OPEN_MS || '3000', 10); // ms
+
 const MONTH_ABBR = {
   Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5,
   Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11,
@@ -285,11 +297,23 @@ async function readDisplayedMonth(frame) {
   return m ? m[0] : null;
 }
 
-/** True if today falls within the last 7 days of the current calendar month. */
-function isLastWeekOfMonth(date = new Date()) {
-  const day = date.getDate();
-  const daysInMonth = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-  return day > daysInMonth - 7;
+/**
+ * After clicking a month arrow, poll the header until it differs from
+ * `prevLabel` (or the timeout elapses) and return the new label. This is much
+ * faster than a fixed networkidle+settle wait: it returns the instant the month
+ * updates instead of always waiting the full timeout.
+ */
+async function waitForMonthChange(frame, page, prevLabel, timeout = 8000) {
+  const deadline = Date.now() + timeout;
+  let latest = prevLabel;
+  while (Date.now() < deadline) {
+    const txt = await frame.getByText(MONTH_RE).first().innerText().catch(() => null);
+    const m = txt && txt.match(MONTH_RE);
+    if (m) latest = m[0];
+    if (latest && latest !== prevLabel) return latest;
+    await page.waitForTimeout(100).catch(() => {});
+  }
+  return latest;
 }
 
 /** Parse a "June 2026" header label into { year, monthIdx }, or null. */
@@ -382,9 +406,8 @@ async function navigateToMonth(frame, page, target) {
     const arrow = frame.locator(arrowSelector).first();
     await arrow.waitFor({ state: 'visible', timeout: 15000 });
     await arrow.click();
-    await page.waitForLoadState('networkidle', { timeout: 60000 }).catch(() => {});
-    await page.waitForTimeout(1200);
-    const after = await readDisplayedMonth(frame);
+    // Move on the instant the header updates instead of a fixed networkidle wait.
+    const after = await waitForMonthChange(frame, page, before, IDLE_TIMEOUT);
     console.log(`    ${before || '?'} → ${after || '?'}`);
     if (before && after && before === after) {
       throw new Error(
@@ -398,6 +421,9 @@ async function navigateToMonth(frame, page, target) {
   if (reached && reached.year * 12 + reached.monthIdx !== tgtKey) {
     console.log(`  ⚠  Expected ${target.label} but landed on ${MONTHS[reached.monthIdx]} ${reached.year}.`);
   }
+  // We skipped the per-step settle for speed, so let the target month's graph +
+  // day-cards finish rendering once here before extraction reads them.
+  await page.waitForTimeout(SETTLE_MS);
   await closePopups(page);
   const shot = path.join(SHOTS_DIR, `target-${target.label.replace(/\s+/g, '_')}.png`);
   await page.screenshot({ path: shot, fullPage: true });
@@ -423,9 +449,9 @@ async function run() {
   console.log('Launching browser (headed, persistent profile)...');
   const context = await chromium.launchPersistentContext(PROFILE_DIR, {
     headless: false,
-    // slowMo slows each Playwright action so you can watch it happen.
-    // Override with e.g.  cross-env SLOW_MO=0 npm run capture  to run full speed.
-    slowMo: parseInt(process.env.SLOW_MO || '500', 10),
+    // Runs at full speed by default. Set SLOW_MO (ms) to slow each Playwright
+    // action so you can watch it happen, e.g.  $env:SLOW_MO=500; npm run capture
+    slowMo: parseInt(process.env.SLOW_MO || '0', 10),
     viewport: { width: 1366, height: 768 },
     args: ['--start-maximized'],
   });
@@ -465,7 +491,7 @@ async function run() {
   }
 
   console.log('Waiting for the page to settle...');
-  await page.waitForLoadState('networkidle', { timeout: 60000 }).catch(() => {
+  await page.waitForLoadState('networkidle', { timeout: IDLE_TIMEOUT }).catch(() => {
     console.log('  • networkidle not reached within timeout — continuing.');
   });
 
@@ -511,7 +537,7 @@ async function run() {
   console.log('Waiting for TruTime to load...');
   await truPage.bringToFront();
   await truPage.waitForLoadState('domcontentloaded', { timeout: 60000 }).catch(() => {});
-  await truPage.waitForLoadState('networkidle', { timeout: 60000 }).catch(() => {
+  await truPage.waitForLoadState('networkidle', { timeout: IDLE_TIMEOUT }).catch(() => {
     console.log('  • networkidle not reached — continuing.');
   });
 
@@ -524,7 +550,7 @@ async function run() {
   console.log(`Screenshot saved: ${truShot}`);
   console.log(`  TruTime URL: ${truPage.url()}`);
 
-  // ---- Step 3: go to the previous month (unless we're in the last week) ----
+  // ---- Step 3: go to the previous month ----
   // TruTime lives in an iframe; locate that frame and work inside it.
   const truFrame = await findTruTimeFrame(truPage);
   console.log(`\nUsing frame: ${truFrame.url() || '(main frame)'}`);
@@ -535,17 +561,16 @@ async function run() {
   if (target) {
     // User asked for a specific month → navigate straight to it.
     await navigateToMonth(truFrame, truPage, target);
-  } else if (isLastWeekOfMonth()) {
-    console.log('Today is in the last week of the month → staying on the current month.');
   } else {
-    console.log('Not the last week → clicking the left (previous month) arrow...');
+    // Default: always capture the PREVIOUS month → click the left arrow once.
+    console.log('No TARGET_MONTH → capturing the previous month; clicking the left arrow...');
     // The TruTime month back-navigation control.
     const leftArrow = truFrame.locator('button.left-arrow-button').first();
 
     await leftArrow.waitFor({ state: 'visible', timeout: 15000 });
     await leftArrow.click();
-    await truPage.waitForLoadState('networkidle', { timeout: 60000 }).catch(() => {});
-    await truPage.waitForTimeout(1500);
+    await truPage.waitForLoadState('networkidle', { timeout: IDLE_TIMEOUT }).catch(() => {});
+    await truPage.waitForTimeout(SETTLE_MS);
 
     const newMonth = await readDisplayedMonth(truFrame);
     console.log(`Month after clicking left arrow: ${newMonth || 'unknown'}`);
@@ -594,7 +619,7 @@ async function run() {
     } catch (err) {
       console.log(`  • Monday #${i + 1} click failed: ${err.message.split('\n')[0]}`);
     }
-    await truPage.waitForTimeout(1500);
+    await truPage.waitForTimeout(SETTLE_MS);
 
     // Extract this week's day-cards.
     const cards = await extractWeekCards(truFrame);
@@ -669,8 +694,30 @@ async function run() {
   await workbook.xlsx.writeFile(outPath);
   console.log(`\nExcel written: ${outPath} (${rows.length} rows)`);
 
-  console.log('\nDone. Browser will stay open for 15s so you can inspect it.');
-  await page.waitForTimeout(15000);
+  // Also drop the Excel straight onto the Desktop so a single `npm run capture`
+  // delivers the sheet. The project lives on the Desktop, so its parent IS the
+  // Desktop. (`npm run report:doc` still builds the Word report + its own copy.)
+  const desktopDir = path.dirname(path.resolve(__dirname, '..'));
+  const desktopXlsx = path.join(desktopDir, fileName);
+  try {
+    fs.copyFileSync(outPath, desktopXlsx);
+    console.log(`Excel copied to Desktop: ${desktopXlsx}`);
+  } catch (err) {
+    console.log(`  ⚠  Could not copy Excel to Desktop: ${err.message}`);
+  }
+
+  // Build the Word report (weekly screenshots) and copy the Word + Excel to the
+  // Desktop, so a single `npm run capture` delivers all files. This reads the
+  // screenshots + workbook we just wrote from disk — no browser needed.
+  console.log('\nBuilding Word report and saving deliverables to Desktop...');
+  try {
+    await require('./build-report').main();
+  } catch (err) {
+    console.log(`  ⚠  Report build failed: ${err.message}`);
+  }
+
+  console.log(`\nDone. Browser will stay open for ${Math.round(KEEP_OPEN_MS / 1000)}s so you can inspect it.`);
+  await page.waitForTimeout(KEEP_OPEN_MS);
   await context.close();
 }
 
